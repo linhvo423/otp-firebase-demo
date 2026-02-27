@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Firebase Phone OTP Demo</title>
+    <style>
+      body {
+        font-family: sans-serif;
+        max-width: 400px;
+        margin: 40px auto;
+        padding: 20px;
+      }
+      .hidden {
+        display: none;
+      }
+      input,
+      button {
+        display: block;
+        width: 100%;
+        margin: 10px 0;
+        padding: 10px;
+        box-sizing: border-box;
+      }
+      button {
+        background: #4caf50;
+        color: white;
+        border: none;
+        cursor: pointer;
+      }
+      button:disabled {
+        background: #ccc;
+      }
+      #recaptcha-container {
+        margin: 10px 0;
+      }
+      .error {
+        color: red;
+        font-size: 0.9em;
+        margin-bottom: 10px;
+      }
+      .success {
+        color: green;
+        font-weight: bold;
+        margin-bottom: 10px;
+      }
+    </style>
+  </head>
+  <body>
+    <h2>Firebase Phone Auth</h2>
+
+    <div id="message"></div>
+
+    <div
+      style="
+        background: #f0f0f0;
+        padding: 10px;
+        border-radius: 5px;
+        margin-bottom: 20px;
+      "
+    >
+      <h4 style="margin-top: 0">Trạng thái Database (Backend):</h4>
+      <pre
+        id="dbStatus"
+        style="font-size: 13px; margin: 0; white-space: pre-wrap"
+      >
+Đang tải...</pre
+      >
+    </div>
+
+    <!-- Step 1: Nhập số điện thoại -->
+    <div id="step-phone">
+      <label>Nhập số điện thoại (vd: +84987654321):</label>
+      <input type="tel" id="phoneNumber" placeholder="+84..." />
+      <button id="btnSendOtp" style="background: #2196f3">
+        Gửi OTP (Invisible)
+      </button>
+    </div>
+
+    <!-- Step 2: Nhập OTP -->
+    <div id="step-otp" class="hidden">
+      <label>Nhập mã OTP từ SMS:</label>
+      <input type="text" id="otpCode" placeholder="123456" />
+      <button id="btnVerifyOtp">Xác nhận OTP</button>
+    </div>
+
+    <!-- Thêm SDK Firebase phiên bản Module (v9+) -->
+    <script type="module">
+      import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
+      import {
+        getAuth,
+        RecaptchaVerifier,
+        signInWithPhoneNumber,
+      } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js";
+
+      // Cấu hình Firebase mà bạn cung cấp
+      const firebaseConfig = {
+        apiKey: "AIzaSyAS6nOOPydDMfF3FvhKGRUi9PEUEu9UIo4",
+        authDomain: "phone-number-verificatio-849f5.firebaseapp.com",
+        projectId: "phone-number-verificatio-849f5",
+        storageBucket: "phone-number-verificatio-849f5.firebasestorage.app",
+        messagingSenderId: "911021831245",
+        appId: "1:911021831245:web:302f67e722c72fa2425804",
+      };
+
+      // Khởi tạo app
+      const app = initializeApp(firebaseConfig);
+      const auth = getAuth(app);
+
+      let confirmationResult = null;
+      let invisibleVerifier = null;
+      const msgDiv = document.getElementById("message");
+
+      function showMessage(text, isError = false) {
+        msgDiv.textContent = text;
+        msgDiv.className = isError ? "error" : "success";
+      }
+
+      function fetchDbStatus() {
+        fetch("http://localhost:8000/api/users")
+          .then((res) => res.json())
+          .then((data) => {
+            document.getElementById("dbStatus").textContent = JSON.stringify(
+              data,
+              null,
+              2,
+            );
+          })
+          .catch((err) => {
+            document.getElementById("dbStatus").textContent =
+              "Không thể kết nối Backend";
+          });
+      }
+
+      // Tải trạng thái lúc mới mở trang
+      fetchDbStatus();
+
+      // Setup INVISIBLE reCAPTCHA
+      function setupInvisibleRecaptcha() {
+        invisibleVerifier = new RecaptchaVerifier(auth, "btnSendOtp", {
+          size: "invisible",
+          callback: (response) => {
+            // Chạy lén đằng sau: Nếu khách hàng click Nút Xanh và google đánh giá khách hàng là An toàn ->
+            // Nó gọi thẳng callback này (và trả về token recaptcha qua biến response).
+          },
+        });
+      }
+
+      // --- SỰ KIỆN GỬI BẰNG INVISIBLE ---
+      document.getElementById("btnSendOtp").addEventListener("click", () => {
+        let phoneNumber = document.getElementById("phoneNumber").value.trim();
+
+        // 1. Regex kiểm tra SĐT Việt Nam hợp lệ (Bắt đầu bằng +84 hoặc 0, theo sau là 3,5,7,8,9 và 8 chữ số)
+        const vnPhoneRegex = /^(?:\+84|0)(3|5|7|8|9)\d{8}$/;
+
+        if (!vnPhoneRegex.test(phoneNumber)) {
+          return showMessage(
+            "SĐT không hợp lệ! Vui lòng nhập đúng ĐTDĐ Việt Nam (vd: 098... hoặc +8498...).",
+            true,
+          );
+        }
+
+        // 2. Tự động chuyển đầu 0 thành +84 cho Firebase
+        if (phoneNumber.startsWith("0")) {
+          phoneNumber = "+84" + phoneNumber.slice(1);
+        }
+
+        // Cập nhật lại UI cho trực quan
+        document.getElementById("phoneNumber").value = phoneNumber;
+
+        // 3. Google sẽ cản lại giữa chừng và chạy ngầm đánh giá rủi ro (Nó lấy dấu vân tay trình duyệt, thao tác rê chuột, tốc độ click).
+        // 4. Nếu điểm Tin cậy quá Thấp -> Bật Popup chọn biển báo giao thông lên giữa màn hình.
+        // 5. Nếu điểm Tin cậy > 85% là Nhảy qua bước đánh đố và bắn thẳng lên Firebase Server gọi hàm dưới đây.
+
+        showMessage("Đang soi chiếu hành vi & gọi SMS (Invisible)...");
+        signInWithPhoneNumber(auth, phoneNumber, invisibleVerifier)
+          .then(handleSendOtpSuccess)
+          .catch((error) => {
+            handleSendOtpError(error);
+            if (invisibleVerifier) invisibleVerifier.render(); // reset
+          });
+      });
+
+      function handleSendOtpSuccess(result) {
+        confirmationResult = result;
+        showMessage("Đã gửi SMS thành công! Vui lòng kiểm tra điện thoại.");
+        document.getElementById("step-phone").classList.add("hidden");
+        document.getElementById("step-otp").classList.remove("hidden");
+      }
+
+      function handleSendOtpError(error) {
+        console.error(error);
+        showMessage("Lỗi gửi SMS: " + error.message, true);
+      }
+
+      // --- XỬ LÝ SỰ KIỆN NHẬP OTP XONG ---
+      document.getElementById("btnVerifyOtp").addEventListener("click", () => {
+        const code = document.getElementById("otpCode").value;
+        if (!code || code.length !== 6) {
+          return showMessage("Mã OTP thường có 6 số.", true);
+        }
+
+        showMessage("Đang kiểm tra mã...");
+
+        confirmationResult
+          .confirm(code)
+          .then((result) => {
+            const user = result.user;
+            showMessage("✅ Xác thực thành công Số Điện Thoại!");
+
+            // Lấy Căn cước công dân (idToken) của user Firebase vừa cấp
+            user.getIdToken().then((idToken) => {
+              showMessage("Đang báo cáo với Backend Server...");
+
+              // Gửi token này lên Backend của bạn bằng API Fetch
+              fetch("http://localhost:8000/api/update-phone", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  idToken: idToken,
+                  email: "user-test@gmail.com", // Giả lập email đang đăng nhập
+                }),
+              })
+                .then((res) => res.json())
+                .then((data) => {
+                  if (data.success) {
+                    showMessage("🎉 Backend đã xác nhận và cập nhật Database!");
+                    fetchDbStatus(); // Cập nhật lại UI hiển thị DB
+                  } else {
+                    showMessage("Lỗi Backend: " + data.message, true);
+                  }
+                })
+                .catch((err) => showMessage("Lỗi kết nối Backend", true));
+            });
+          })
+          .catch((error) => {
+            console.error(error);
+            showMessage("Mã OTP không đúng hoặc đã hết hạn.", true);
+          });
+      });
+
+      // Bật chế độ Tàng Hình lúc mở trang
+      setupInvisibleRecaptcha();
+    </script>
+  </body>
+</html>
